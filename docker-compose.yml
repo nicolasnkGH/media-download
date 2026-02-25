@@ -1,4 +1,3 @@
-version: "3.9"
 services:
   vpn:
     image: ghcr.io/bubuntux/nordvpn  # NordVPN container image
@@ -9,7 +8,7 @@ services:
       - NET_RAW
     environment:  # Environment variables for the container
       - TOKEN=${VPN_TOKEN}  # NordVPN token (use a variable for security) - **USER: REPLACE WITH YOUR VPN TOKEN**
-      - CONNECT=United_States  # VPN connection location - **USER: MODIFY AS NEEDED**
+      - CONNECT=United_States  # VPN connection location - # **USER: MODIFY AS NEEDED** - Change 'United_States' to your preferred VPN location.
       - TECHNOLOGY=NordLynx  # VPN technology (NordLynx is faster) - **USER: MODIFY AS NEEDED**
       - NETWORK=10.27.27.0/24  # Network range for internal access - **USER: MODIFY AS NEEDED**
     ports:  # Port mappings
@@ -45,9 +44,9 @@ services:
     container_name: throw_torrent  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
       - WEBUI_PORT=8090  # Web UI port
     volumes:  # Volume mounts
       - ./config/throw_torrents:/config # Configuration directory - **USER: MODIFY PATH**
@@ -61,12 +60,12 @@ services:
     container_name: keep_torrent  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
       - WEBUI_PORT=8085  # Web UI port
     volumes:  # Volume mounts
-      - /home/a/docker/keep_torrents/config:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/keep_torrents:/config  # Configuration directory - **USER: MODIFY PATH**
       - /data/torrent:/data/torrent  # Torrent storage directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
@@ -78,10 +77,10 @@ services:
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
       - LOG_LEVEL=debug  # Log level
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - TZ=${TZ:-US/Eastern}   # Timezone - **USER: MODIFY AS NEEDED**
       - PORT=5055  # Optional port
     volumes:  # Volume mounts
-      - /home/a/docker/overseerr/config:/app/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/overseerr:/app/config  # Configuration directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -91,11 +90,11 @@ services:
     container_name: tautulli  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
-      - /home/a/docker/tautulli/config:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/tautulli:/config  # Configuration directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     healthcheck:
@@ -110,12 +109,12 @@ services:
     container_name: jackett  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
       - AUTO_UPDATE=true  # Optional auto-update
     volumes:  # Volume mounts
-      - /home/a/docker/jackett/data:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/jackett:/config  # Configuration directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -125,12 +124,12 @@ services:
     container_name: radarr  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
-      - /home/a/docker/radarr/data:/config  # Configuration directory - **USER: MODIFY PATH**
-      - /data:/data  # Data directory - **USER: MODIFY PATH**
+      - ./config/radarr:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./data:/data  # Data directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -140,13 +139,13 @@ services:
     container_name: sonarr  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
       - UMASK=002  # Umask
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
-      - /home/a/docker/sonarr/data:/config  # Configuration directory - **USER: MODIFY PATH**
-      - /data:/data  # Data directory - **USER: MODIFY PATH**
+      - ./config/sonarr:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./data:/data  # Data directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -159,7 +158,7 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-info}  # Log level
       - LOG_HTML=${LOG_HTML:-false}  # Log HTML
       - CAPTCHA_SOLVER=${CAPTCHA_SOLVER:-none}  # Captcha solver
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -169,12 +168,12 @@ services:
     container_name: bazarr  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
-      - /home/a/docker/bazarr/config:/config  # Configuration directory - **USER: MODIFY PATH**
-      - /data:/data  # Data directory - **USER: MODIFY PATH**
+      - ./config/bazarr:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./data:/data  # Data directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -184,12 +183,12 @@ services:
     container_name: lidarr  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
-      - /home/a/docker/lidarr/config:/config  # Configuration directory - **USER: MODIFY PATH**
-      - /data:/data  # Data directory - **USER: MODIFY PATH**
+      - ./config/lidarr:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./data:/data  # Data directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped
@@ -200,12 +199,12 @@ services:
     container_name: soularr  # Container name
     network_mode: "service:vpn"  # Use the VPN network
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
     volumes:  # Volume mounts
       # Config: Soularr expects its config file in /data. We use its config folder here.
-      - /home/a/docker/soularr/config:/config  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/soularr:/config  # Configuration directory - **USER: MODIFY PATH**
       # DATA: Mount your main data volume so it can access the Slskd download folder
       - /data:/data  # Data directory - **USER: MODIFY PATH**
     command: /app/run.sh --config-dir /config  # Command to run
@@ -220,21 +219,21 @@ services:
     mem_limit: 1g  # Memory limit
     container_name: slskd  # Container name
     network_mode: "service:vpn"  # Use the VPN network
-    user: 1000:1000  # Ensures the container runs as your PUID/PGID for correct file ownership
+    user: "${PUID:-1000}:${PGID:-1000}"  # Ensures the container runs as your PUID/PGID for correct file ownership
     tmpfs:  # Temporary file system
       - /tmp:rw,noexec,nosuid,size=256m
     environment:  # Environment variables
-      - PUID=1000  # User ID - **USER: MODIFY IF NEEDED**
-      - PGID=1000  # Group ID - **USER: MODIFY IF NEEDED**
-      - TZ=US/Eastern  # Timezone - **USER: MODIFY AS NEEDED**
+      - PUID=${PUID:-1000}  # User ID - **USER: MODIFY IF NEEDED**
+      - PGID=${PGID:-1000}  # Group ID - **USER: MODIFY IF NEEDED**
+      - TZ=${TZ:-US/Eastern}  # Timezone - **USER: MODIFY AS NEEDED**
       - SLSKD_REMOTE_CONFIGURATION=true  # Remote configuration
     volumes:  # Volume mounts
       # Config: Standard Slskd path is /app
-      - /data/NAS/appdata/slskd:/app/data  # Configuration directory - **USER: MODIFY PATH**
-      - /data/NAS/appdata/slskd-scripts:/app/scripts  # Scripts directory
+      - ./config/slskd:/app/data  # Configuration directory - **USER: MODIFY PATH**
+      - ./config/slskd-scripts:/app/scripts  # Scripts directory
       # DATA: Mount your main data volume, used for sharing and downloads
-      - /data/torrent:/data/torrent  # Torrent directory - **USER: MODIFY PATH**
-      - /data/NAS:/data/NAS  # NAS directory - **USER: MODIFY PATH**
+      - ./data/torrent:/data/torrent  # Torrent directory - **USER: MODIFY PATH**
+      - ./data/NAS:/data/NAS  # NAS directory - **USER: MODIFY PATH**
     depends_on:  # Dependencies
       - vpn
     restart: unless-stopped

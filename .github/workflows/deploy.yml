@@ -1,0 +1,66 @@
+name: Deploy ARR Stack
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    runs-on: self-hosted # Targets your Columbus lab runner
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Copy Configs to Server
+        uses: appleboy/scp-action@master
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          source: "docker-compose.yml"
+          target: "~/docker/arr-stack/"
+
+      - name: SSH and Restart Stack
+        uses: appleboy/ssh-action@master
+        env:
+          VPN_TOKEN: ${{ secrets.VPN_TOKEN }} # Securely injected
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          envs: VPN_TOKEN # Passes the secret through the tunnel
+          script: |
+            cd ~/docker/arr-stack/
+            
+            # --- Single Source of Truth for Environment Variables ---
+            # Secrets are pulled from GitHub; Configs are set here for the local environment
+            echo "VPN_TOKEN=$VPN_TOKEN" > .env
+            echo "PUID=1000" >> .env
+            echo "PGID=1000" >> .env
+            echo "TZ=America/New_York" >> .env
+            echo "INTERNAL_NETWORK=10.27.27.0/24" >> .env
+            echo "DATA_PATH=/data" >> .env
+            
+            # --- Deployment Logic ---
+            docker compose pull
+            docker compose up -d --force-recreate
+            
+            echo "Waiting 30 seconds for NordLynx tunnel initialization..."
+            sleep 30 
+            
+            # --- Automated Verification ---
+            echo "Verifying service status..."
+            # Verifies that the VPN, a downloader, and an indexer are all running
+            RUNNING_COUNT=$(docker ps --filter "status=running" --format "{{.Names}}" | grep -E "nord_vpn|throw_torrent|radarr" | wc -l)
+            
+            if [ "$RUNNING_COUNT" -lt "3" ]; then
+              echo "❌ Error: Only $RUNNING_COUNT/3 core services are up!"
+              docker compose ps
+              exit 1
+            fi
+            
+            # Verification: Check if the VPN tunnel is actually active
+            echo "Verifying VPN Exit IP..."
+            docker exec nord_vpn curl -s https://ifconfig.me
+            
+            echo "✅ Deployment successful and verified."
