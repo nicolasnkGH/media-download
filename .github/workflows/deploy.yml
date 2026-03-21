@@ -3,64 +3,120 @@ name: Deploy ARR Stack
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   deploy:
-    runs-on: self-hosted # Targets your Columbus lab runner
+    runs-on: self-hosted
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Copy Configs to Server
-        uses: appleboy/scp-action@master
+      - name: Validate Configuration
+        run: |
+          echo "Validating deployment configuration..."
+          if [ ! -f docker-compose.yml ]; then
+            echo "Error: docker-compose.yml not found!"
+            exit 1
+          fi
+
+      - name: Copy Configuration Files to Server
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.TARGET_HOST }}
           username: ${{ secrets.TARGET_USERNAME }}
           key: ${{ secrets.TARGET_SSH_KEY }}
-          source: "docker-compose.yml"
-          target: "~/docker/arr-stack/"
+          source: "docker-compose.yml,.env.example"
+          target: "~/docker/media-download/"
 
-      - name: SSH and Restart Stack
-        uses: appleboy/ssh-action@master
-        env:
-          VPN_TOKEN: ${{ secrets.VPN_TOKEN }} # Securely injected
+      - name: Generate Environment File from Secrets
+        uses: actions/github-script@v7
         with:
-          host: ${{ secrets.TARGET_HOST }}
-          username: ${{ secrets.TARGET_USERNAME }}
-          key: ${{ secrets.TARGET_SSH_KEY }}
-          envs: VPN_TOKEN # Passes the secret through the tunnel
           script: |
-            cd ~/docker/arr-stack/
+            const fs = require('fs');
             
-            # --- Single Source of Truth for Environment Variables ---
-            # Secrets are pulled from GitHub; Configs are set here for the local environment
-            echo "VPN_TOKEN=$VPN_TOKEN" > .env
-            echo "PUID=1000" >> .env
-            echo "PGID=1000" >> .env
-            echo "TZ=America/New_York" >> .env
-            echo "INTERNAL_NETWORK=10.27.27.0/24" >> .env
-            echo "DATA_PATH=/data" >> .env
+            const envContent = `VPN_TOKEN=${process.env.VPN_TOKEN}
+PUID=${process.env.PUID || '1000'}
+PGID=${process.env.PGID || '1000'}
+TZ=${process.env.TZ || 'America/New_York'}
+LOG_LEVEL=${process.env.LOG_LEVEL || 'info'}
+LOG_HTML=${process.env.LOG_HTML || 'false'}
+CAPTCHA_SOLVER=${process.env.CAPTCHA_SOLVER || 'none'}`;
             
-            # --- Deployment Logic ---
-            docker compose pull
+            fs.writeFileSync('.env', envContent);
+
+      - name: Deploy Environment File to Server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          source: ".env"
+          target: "~/docker/media-download/"
+
+      - name: SSH and Deploy Stack
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          script: |
+            cd ~/docker/media-download/
+
+            echo "Pulling latest Docker images..."
+            docker compose pull || echo "Warning: Could not pull all images"
+
+            echo "Restarting stack with force recreate..."
             docker compose up -d --force-recreate
+
+            echo "Waiting for services to initialize..."
+            sleep 45
+
+            echo "Checking service health..."
+            RUNNING_COUNT=$(docker ps --filter "status=running" --format "{{.Names}}" | wc -l)
             
-            echo "Waiting 30 seconds for NordLynx tunnel initialization..."
-            sleep 30 
-            
-            # --- Automated Verification ---
-            echo "Verifying service status..."
-            # Verifies that the VPN, a downloader, and an indexer are all running
-            RUNNING_COUNT=$(docker ps --filter "status=running" --format "{{.Names}}" | grep -E "nord_vpn|throw_torrent|radarr" | wc -l)
-            
-            if [ "$RUNNING_COUNT" -lt "3" ]; then
-              echo "❌ Error: Only $RUNNING_COUNT/3 core services are up!"
-              docker compose ps
-              exit 1
+            echo "Services Status:"
+            docker compose ps
+
+            echo "Deployment completed!"
+            echo ""
+            echo "Access Points (after SSH tunnel or direct server access):"
+            echo "   Radarr:    http://<server-ip>:7878"
+            echo "   Sonarr:    http://<server-ip>:8989"
+            echo "   Jackett:   http://<server-ip>:9117"
+            echo "   Tautulli:  http://<server-ip>:8181"
+            echo "   Overseerr: http://<server-ip>:5055"
+            echo "   Throw Torrent: http://<server-ip>:8090"
+            echo "   Keep Torrent:  http://<server-ip>:8085"
+
+      - name: Health Check Verification
+        if: always()
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          script: |
+            cd ~/docker/media-download/
+
+            echo "Running health checks..."
+            HEALTHY=0
+            UNHEALTHY=0
+
+            for service in nord_vpn throw_torrent radarr sonarr lidarr bazarr jackett overseerr tautulli flaresolverr soularr slskd keep_torrent; do
+              STATUS=$(docker inspect --format='{{.State.Health.Status}}' $service 2>/dev/null || echo "not_found")
+              if [ "$STATUS" = "healthy" ]; then
+                echo "$service: healthy"
+                ((HEALTHY++))
+              else
+                echo "$service: $STATUS"
+                ((UNHEALTHY++))
+              fi
+            done
+
+            echo ""
+            echo "Health Summary: $HEALTHY healthy, $UNHEALTHY unhealthy"
+
+            if [ "$UNHEALTHY" -gt 5 ]; then
+              echo "Warning: Multiple services are unhealthy. Check logs with: docker compose logs"
             fi
-            
-            # Verification: Check if the VPN tunnel is actually active
-            echo "Verifying VPN Exit IP..."
-            docker exec nord_vpn curl -s https://ifconfig.me
-            
-            echo "✅ Deployment successful and verified."

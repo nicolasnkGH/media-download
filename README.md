@@ -1,72 +1,284 @@
-# 🛠️ Automated VPN & Media Stack (GitOps Edition)
+# Media Download Stack - ARR with Dual qBittorrent
 
-This is a production-grade **self-hosted media stack** designed for security, portability, and automation. It utilizes a **NordVPN sidecar** architecture to ensure all traffic is container-isolated and features a fully automated **CI/CD pipeline** via GitHub Actions.
+A production-grade **self-hosted media stack** with full VPN protection and automated GitOps deployment. This setup features a unique **dual qBittorrent architecture** for optimal tracker reputation management.
 
+## Architecture Overview
 
-## 🚀 CI/CD & GitOps Workflow
-
-This repository utilizes **GitHub Actions** and a **Self-Hosted Runner** to implement a modern DevOps deployment pipeline:
-
-* **Automated Deployment**: Merges to `main` trigger a push to the production server in **Columbus**.
-* **Secure Secret Injection**: The `VPN_TOKEN` is injected at runtime using GitHub Secrets, ensuring no sensitive data is stored in the codebase.
-* **Infrastructure Healthchecks**: The pipeline includes a 30-second verification delay and a dynamic container check to ensure the VPN tunnel and core services are active before marking a deployment as successful.
-
-## 🌐 Network Architecture
-The following diagram illustrates the **Sidecar VPN** pattern. Only the VPN container has a direct tunnel to the internet, while all other services are network-isolated and route through the encrypted tunnel.
-
-```mermaid
-graph TD
-    subgraph "Public Internet"
-        WEB[Web Trackers / Indexers]
-    end
-
-    subgraph "Docker Host"
-        subgraph "VPN Network Stack"
-            VPN[NordVPN Container]
-        end
-
-        subgraph "Isolated Service Stack"
-            QB[qBittorrent] --> VPN
-            RR[Radarr] --> VPN
-            SR[Sonarr] --> VPN
-            BZ[Bazarr] --> VPN
-        end
-        
-        LAN[Local Network Access] -- "Port 8090/5055/etc" --> VPN
-    end
-
-    VPN -- "Secure NordLynx Tunnel" --> WEB
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Docker Host (VPN Protected)                │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  ┌──────────────┐     ┌─────────────────────────────────────┐  │
+│  │   VPN        │     │      Media Management Stack         │  │
+│  │ (NordLynx)   │     │                                     │  │
+│  └──────┬───────┘     │  ┌─────────────────────────────┐    │  │
+│         │             │  │   Download Managers         │    │  │
+│         │ network:    │  │  - throw_torrent (Temp)     │    │  │
+│         ▼ service    │  │  - keep_torrent (Seeding)     │    │  │
+│         │             │  └─────────────────────────────┘    │  │
+│  ┌──────────────────┐│                                     │  │
+│  │  throw_torrent   ││  ┌─────────────────────────────┐    │  │
+│  │  (TEMP DOWNLOAD) ││  │   Content Managers          │    │  │
+│  │                  ││  │  - Radarr (Movies)          │    │  │
+│  └──────────────────┘│  │  - Sonarr (TV Shows)        │    │  │
+│                      │  │  - Lidarr (Music)           │    │  │
+│  ┌──────────────────┐│  └─────────────────────────────┘    │  │
+│  │  keep_torrent    ││                                     │  │
+│  │  (PERMANENT      ││  ┌─────────────────────────────┐    │  │
+│  │   SEEDING)       ││  │   Utilities                 │    │  │
+│  │                  ││  │  - Jackett (Indexers)       │    │  │
+│  └──────────────────┘│  │  - Bazarr (Subtitles)       │    │  │
+│                      │  │  - Flaresolverr (Anti-bot)  │    │  │
+│  ┌──────────────────┐│  └─────────────────────────────┘    │  │
+│  │  Radarr          ││                                     │  │
+│  └──────────────────┘│  ┌─────────────────────────────┐    │  │
+│                      │  │   Monitoring & Requests     │    │  │
+│  ┌──────────────────┐│  │  - Overseerr (Requests)     │    │  │
+│  │  Sonarr          ││  │  - Tautulli (Analytics)     │    │  │
+│  └──────────────────┘│  └─────────────────────────────┘    │  │
+│                      │                                     │  │
+│  ┌──────────────────┐│  ┌─────────────────────────────┐    │  │
+│  │  Lidarr          ││  │   P2P Networks              │    │  │
+│  └──────────────────┘│  │  - Soularr (Auto-config)    │    │  │
+│                      │  │  - slskd (Soulseek)         │    │  │
+│  ┌──────────────────┐│  └─────────────────────────────┘    │  │
+│  │  Bazarr          ││                                     │  │
+│  └──────────────────┘└─────────────────────────────────────┘  │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+                           │
+                    Secure NordLynx Tunnel
+                           │
+                    Public Internet (VPN)
 ```
 
-## 🛠️ How to Deploy
+## Dual qBittorrent Architecture
 
-### Local Development
-1. Clone the repository.
-2. Copy `.env.example` to `.env`.
-3. Fill in your local `PUID`, `PGID`, and `TZ` values.
-4. Use `docker compose up -d`.
+This stack uses **two separate qBittorrent instances** for optimal tracker reputation management:
 
-### Automated Production Deployment
-1. Set up a **GitHub Self-Hosted Runner** on your target server.
-2. Add the following **GitHub Secrets** to your repository:
-   - `TARGET_HOST`: Your server's IP.
-   - `TARGET_USERNAME`: Your SSH username.
-   - `TARGET_SSH_KEY`: Your private SSH key.
-   - `VPN_TOKEN`: Your NordVPN API token.
-3. Push changes to the `main` branch to trigger an automatic deployment.
+### throw_torrent (Temporary Downloads)
+- **Purpose**: Handle all new downloads requested by Radarr/Sonarr/Lidarr
+- **Behavior**: Automatically removed after completion
+- **Benefits**:
+  - Clean seeding ratio for each release
+  - No bandwidth wasted on old torrents
+  - Fresh start for each download
 
-* **Variable Sanitization**: All local paths and environment-specific IDs are managed via variables, preventing local system leaks in the public repository.
+### keep_torrent (Permanent Seeding)
+- **Purpose**: Maintain long-term upload ratio and reputation
+- **Behavior**: Keeps selected torrents forever
+- **Benefits**:
+  - Builds trust with private trackers
+  - Improves upload ratio across all trackers
+  - Better access to bonus content
 
+**Workflow**: Download → Complete in throw_torrent → Move to keep_torrent for seeding
 
-## Services in the Stack:
-- **Core Stack:** NordVPN, qBittorrent, Overseerr, Tautulli, Jackett, Radarr, Sonarr, Lidarr, Bazarr, and Flaresolverr.
- 
+## Quick Start
 
-## 🔒 Security Considerations:
-- **VPN Usage**: All services are routed through the VPN container, ensuring privacy and security.
-- **Port Exposure**: Only necessary ports are exposed. Adjust firewall rules to secure further.
-- **Sensitive Data**: Ensure the NordVPN token is kept secure and not publicly exposed.
+### Prerequisites
+1. Docker Compose v2+ installed
+2. NordVPN subscription (for VPN token)
+3. Git repository with self-hosted runner (optional, for automated deployment)
 
-## ⚖️ Legal Disclaimer:
-This setup is intended for personal use and should only be used for downloading and streaming legally acquired content. By using these services, you agree to comply with all applicable laws and regulations. The repository creator is not responsible for any illegal activities or misuse of the system.
+### 1. Clone and Configure
 
+```bash
+# Clone repository
+git clone https://github.com/nicolasnkGH/media-download.git
+cd media-download
+
+# Create environment file
+cp .env.example .env
+
+# Edit .env with your values:
+nano .env
+```
+
+**Required variables in `.env`:**
+```bash
+VPN_TOKEN=your_real_nordvpn_token_here  # From nordvpn.com/account
+PUID=1000                                # Your user ID (id -u)
+PGID=1000                                # Your group ID (id -g)
+TZ=America/New_York                      # Your timezone
+```
+
+### 2. Launch the Stack
+
+```bash
+# Start all services
+docker compose up -d
+
+# Check status
+docker compose ps
+
+# View logs
+docker compose logs -f
+```
+
+### 3. Access Web Interfaces
+
+After 30 seconds for services to initialize:
+
+| Service | URL | Purpose |
+|---------|-----|---------|
+| Radarr | http://localhost:7878 | Movie manager |
+| Sonarr | http://localhost:8989 | TV show manager |
+| Lidarr | http://localhost:8686 | Music manager |
+| Bazarr | http://localhost:6767 | Subtitle manager |
+| Jackett | http://localhost:9117 | Indexer search bridge |
+| Tautulli | http://localhost:8181 | Plex statistics |
+| Overseerr | http://localhost:5055 | Content requests |
+| throw_torrent | http://localhost:8090 | Temporary downloads |
+| keep_torrent | http://localhost:8085 | Permanent seeding |
+
+## CI/CD Deployment
+
+### Configure GitHub Secrets
+
+In your repository, go to **Settings → Secrets → Actions** and add:
+
+| Secret | Description |
+|--------|-------------|
+| `TARGET_HOST` | Your server's IP address |
+| `TARGET_USERNAME` | SSH username (e.g., `root` or your user) |
+| `TARGET_SSH_KEY` | Private SSH key for authentication |
+| `VPN_TOKEN` | NordVPN token (auto-injected on deploy) |
+
+### Deploy to Server
+
+```bash
+git commit -m "Update media stack configuration"
+git push origin main
+```
+
+The deployment workflow will:
+1. Copy updated `docker-compose.yml` to server
+2. Generate `.env` from GitHub Secrets
+3. Pull latest images
+4. Restart services with force-recreate
+5. Verify health checks
+6. Report status
+
+## Volume Structure
+
+```
+media-download/
+├── .env                        # Environment configuration (DO NOT COMMIT)
+├── docker-compose.yml          # Main composition file
+├── README.md                   # This file
+│
+├── config/                     # Service configurations
+│   ├── radarr/
+│   ├── sonarr/
+│   ├── lidarr/
+│   ├── bazarr/
+│   ├── jackett/
+│   ├── overseerr/
+│   ├── tautulli/
+│   ├── flaresolverr/
+│   ├── soularr/
+│   ├── slskd/
+│   ├── throw_torrent/
+│   └── keep_torrent/
+│
+└── data/                       # Media storage
+    ├── movies/
+    ├── tv/
+    ├── music/
+    ├── downloads/              # throw_torrent destination
+    ├── seeding/                # keep_torrent source
+    └── torrents/               # Jackett downloads
+```
+
+## Security Features
+
+### VPN Protection
+- All services route through NordVPN via `network_mode: service:vpn`
+- Uses NordLynx protocol for optimal performance
+- IPv6 disabled to prevent leaks (`net.ipv6.conf.all.disable_ipv6=1`)
+
+### Network Isolation
+- No ports exposed from VPN container in production
+- Custom network mode ensures traffic flows through VPN only
+- Services cannot bypass VPN tunnel
+
+### Secret Management
+- `VPN_TOKEN` injected via GitHub Secrets at deployment time
+- Never stored in codebase or committed to git
+- Environment file generated dynamically on server
+
+### File Permissions
+- `PUID`/`PGID` configuration ensures proper ownership
+- Containers run as your user, not root
+- Prevents permission issues with mounted volumes
+
+## Resource Optimization
+
+| Service | Original Limit | Optimized Limit | Notes |
+|---------|---------------|-----------------|-------|
+| throw_torrent | 2g | 512m | Sufficient for download manager |
+| keep_torrent | 2g | 512m | Same as above |
+| radarr | 1g | 256m | Lightweight .NET app |
+| sonarr | 1g | 256m | Mono/.NET app |
+| lidarr | 512m | 256m | Music manager |
+| jackett | 512m | 256m | Search bridge |
+| bazarr | 512m | 256m | Subtitle manager |
+| tautulli | 512m | 256m | Python monitoring |
+
+## Health Monitoring
+
+All services include health checks:
+- **Interval**: 60 seconds
+- **Timeout**: 10 seconds
+- **Retries**: 5
+
+```bash
+# Check health status
+docker compose ps
+
+# View specific service logs
+docker compose logs -f radarr
+
+# Force recreate if unhealthy
+docker compose up -d --force-recreate
+```
+
+## Troubleshooting
+
+### Services Won't Start
+```bash
+# Check VPN connection
+docker exec nord_vpn ping -c 1 www.google.com
+
+# Restart VPN container
+docker compose restart vpn
+
+# Verify network connectivity between services
+docker compose ps | grep healthy
+```
+
+### Torrent Download Fails
+1. Check throw_torrent log for tracker response errors:
+   ```bash
+   docker logs throw_torrent | grep -i error
+   ```
+2. Ensure Jackett is configured with working indexers
+3. Verify Flaresolverr is running (required by some trackers)
+
+### Port Already in Use
+```bash
+# Kill existing process on port 7878
+sudo lsof -ti:7878 | xargs sudo kill -9
+
+# Or use docker-compose.override.yml for custom ports
+```
+
+## License
+
+MIT License - See LICENSE file for details.
+
+---
+
+**Built with:** Docker Compose, GitHub Actions, NordVPN, Radarr, Sonarr, Lidarr, Jackett
