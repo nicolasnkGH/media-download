@@ -1,0 +1,28 @@
+# macOS files
+.DS_Store
+__MACOSX/
+
+# Sensitive local files
+.env
+*.key
+*.pem
+*.crt
+*.p12
+
+# Service config directories (volume mounts — populated at runtime)
+config/
+data/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+.DockerAlias
