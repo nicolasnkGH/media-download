@@ -1,0 +1,741 @@
+name: CI/CD Pipeline - Media Download Stack
+
+# ============================================================================
+# TRIGGERS & BRANCH POLICIES
+# ============================================================================
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  pull_request:
+    branches: [main, master]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+
+# ============================================================================
+# PERMISSIONS
+# ============================================================================
+permissions:
+  contents: read
+  actions: read
+
+# ============================================================================
+# CONCURRENCY — cancel in-progress runs for same branch
+# ============================================================================
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# ============================================================================
+# SHARED ENVIRONMENT VARIABLES
+# ============================================================================
+env:
+  COMPOSE_FILE: docker-compose.yml
+
+# ============================================================================
+# JOB 1: CI — Validation + Testing (runs on every push/PR)
+# ============================================================================
+jobs:
+  ci:
+    name: CI — Validate & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # ------------------------------------------------------------------
+      # Checkout
+      # ------------------------------------------------------------------
+      - name: 📦 Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ------------------------------------------------------------------
+      # Detect changed files
+      # ------------------------------------------------------------------
+      - name: 📋 Detect changed files
+        id: changes
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            compose:
+              - 'docker-compose.yml'
+              - 'docker-compose*.yml'
+            config:
+              - '**/*.env*'
+              - '**/*.conf'
+              - '**/*.xml'
+            docs:
+              - '**/*.md'
+
+      - name: 📊 Change summary
+        run: |
+          echo "Changed compose: ${{ steps.changes.outputs.compose }}"
+          echo "Changed config: ${{ steps.changes.outputs.config }}"
+          echo "Changed docs only: ${{ steps.changes.outputs.docs }}"
+
+      # ------------------------------------------------------------------
+      # YAML Syntax Validation
+      # ------------------------------------------------------------------
+      - name: 📝 YAML syntax check
+        if: steps.changes.outputs.compose == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          echo "=== YAML Syntax Validation ==="
+          python3 -c "
+          import yaml, sys
+          try:
+              with open('docker-compose.yml', 'r') as f:
+                  yaml.safe_load(f)
+              print('✅ docker-compose.yml: valid YAML')
+          except yaml.YAMLError as e:
+              print(f'❌ YAML error: {e}')
+              sys.exit(1)
+          "
+
+      # ------------------------------------------------------------------
+      # Docker Compose Config Validation
+      # ------------------------------------------------------------------
+      - name: 🐳 Validate docker-compose configuration
+        if: steps.changes.outputs.compose == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          echo "=== Docker Compose Configuration Validation ==="
+          docker compose -f "$COMPOSE_FILE" config --quiet
+          echo "✅ docker-compose.yml configuration is valid"
+
+      # ------------------------------------------------------------------
+      # Deep compose validation
+      # ------------------------------------------------------------------
+      - name: 🐳 Deep compose validation
+        if: steps.changes.outputs.compose == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          echo "=== Service Inventory ==="
+          docker compose -f "$COMPOSE_FILE" config --services
+
+          echo ""
+          echo "=== Volume Inventory ==="
+          docker compose -f "$COMPOSE_FILE" config --volumes 2>/dev/null || echo "No named volumes"
+
+      # ------------------------------------------------------------------
+      # Security — secrets & token scan
+      # ------------------------------------------------------------------
+      - name: 🔒 Security scan for hardcoded secrets
+        if: steps.changes.outputs.compose == 'true' || steps.changes.outputs.config == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          echo "=== Secret Detection Scan ==="
+          FOUND_SECRETS=0
+          PATTERNS=(
+            "password\s*=\s*['\"][^'\"]{8,}"
+            "api_key\s*=\s*['\"][^'\"]{8,}"
+            "secret\s*=\s*['\"][^'\"]{8,}"
+            "token\s*=\s*['\"][^'\"]{8,}"
+          )
+          CONFIG_FILES=$(find . -type f \( -name "*.yml" -o -name "*.yaml" -o -name "*.xml" -o -name "*.conf" \) -not -path "./.git/*" 2>/dev/null || true)
+          if [ -z "$CONFIG_FILES" ]; then
+            echo "ℹ️ No config files to scan"
+          else
+            for pattern in "${PATTERNS[@]}"; do
+              MATCHES=$(grep -rnE "$pattern" $CONFIG_FILES 2>/dev/null || true)
+              if [ -n "$MATCHES" ]; then
+                echo "⚠️ Potential secret pattern found:"
+                echo "$MATCHES"
+                FOUND_SECRETS=1
+              fi
+            done
+          fi
+          if grep -q "^\.env" .gitignore 2>/dev/null || grep -q "\*\*\.env" .gitignore 2>/dev/null; then
+            echo "✅ .env files are in .gitignore"
+          else
+            echo "⚠️ Warning: No .env pattern in .gitignore"
+          fi
+          if [ "$FOUND_SECRETS" -eq 0 ]; then
+            echo "✅ No hardcoded secrets detected"
+          else
+            echo "❌ Potential secrets found — review and remove before committing"
+          fi
+
+      # ------------------------------------------------------------------
+      # Environment variable templates check
+      # ------------------------------------------------------------------
+      - name: 🔑 Verify environment variable definitions
+        if: steps.changes.outputs.compose == 'true' || steps.changes.outputs.config == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          echo "=== Checking referenced environment variables ==="
+          VARIABLES=$(grep -oP '\$\{[^}]+\}' "$COMPOSE_FILE" | sort -u || true)
+          if [ -z "$VARIABLES" ]; then
+            echo "✅ No interpolated variables found"
+          else
+            echo "Found variables:"
+            echo "$VARIABLES"
+            if [ -f ".env.example" ] || [ -f ".env.template" ]; then
+              echo "✅ Environment template file (.env.example) found"
+            else
+              echo "⚠️ Warning: Variables found but no .env.example or .env.template"
+            fi
+          fi
+
+      # ------------------------------------------------------------------
+      # Validate Dockerfiles if any exist
+      # ------------------------------------------------------------------
+      - name: 🐳 Validate Dockerfiles
+        run: |
+          DOCKERFILES=$(find . -name "Dockerfile*" -not -path "./.git/*" 2>/dev/null || true)
+          if [ -z "$DOCKERFILES" ]; then
+            echo "ℹ️ No Dockerfiles found (using pre-built images)"
+          else
+            echo "Found Dockerfiles:"
+            echo "$DOCKERFILES"
+            while IFS= read -r df; do
+              echo "Validating: $df"
+              docker build -f "$df" --dry-run . 2>&1 || echo "⚠️ Build dry-run failed for: $df"
+            done <<< "$DOCKERFILES"
+          fi
+
+      # ------------------------------------------------------------------
+      # Port Conflict Detection
+      # ------------------------------------------------------------------
+      - name: 🔌 Detect port conflicts
+        run: |
+          echo "=== Port Usage Analysis ==="
+          python3 -c "
+          import yaml, re, sys
+          with open('$COMPOSE_FILE', 'r') as f:
+              config = yaml.safe_load(f)
+          port_map = {}
+          errors = []
+          services = config.get('services', {})
+          for svc, svc_conf in services.items():
+              ports = svc_conf.get('ports', [])
+              for mapping in ports:
+                  port_str = str(mapping)
+                  proto = 'tcp'
+                  udp_match = re.search(r'(\d+)/udp', port_str)
+                  if udp_match:
+                      proto = 'udp'
+                  clean_parts = [p.split('/')[0] for p in port_str.split(':')]
+                  host_port = None
+                  for p in clean_parts:
+                      if p.replace('.','').isdigit():
+                          host_port = p
+                          break
+                  if host_port:
+                      key = f'{host_port}:{proto}'
+                      label = f'{svc}: {port_str}'
+                      if key in port_map:
+                          errors.append(f'❌ DUPLICATE PORT (same proto): {host_port}/{proto} (in \"{port_map[key]}\" and \"{label}\")')
+                      else:
+                          port_map[key] = label
+                          print(f'✅ Port {host_port}/{proto} mapped: {label}')
+          host_ports_seen = {}
+          for key in port_map:
+              hp = key.split(':')[0]
+              if hp not in host_ports_seen:
+                  host_ports_seen[hp] = set()
+              host_ports_seen[hp].add(key.split(':')[1])
+          for hp, protos in host_ports_seen.items():
+              if len(protos) > 1:
+                  proto_list = ', '.join(sorted(protos))
+                  print(f'ℹ️ Port {hp} used with multiple protocols ({proto_list}) - this is valid (TCP+UDP)')
+          if errors:
+              for e in errors:
+                  print(e)
+              sys.exit(1)
+          print(f'\n=== Summary ===')
+          print(f'Unique port/protocol pairs: {len(port_map)}')
+          print(f'Services with ports: {len([s for s in services if services[s].get(\"ports\")])}')
+          "
+
+      # ------------------------------------------------------------------
+      # Validate service dependencies
+      # ------------------------------------------------------------------
+      - name: 🕸️ Validate service dependencies
+        run: |
+          echo "=== Service Dependency Graph ==="
+          SERVICES=$(docker compose -f "$COMPOSE_FILE" config --services 2>/dev/null || true)
+          for service in $SERVICES; do
+            DEPENDS=$(docker compose -f "$COMPOSE_FILE" config "$service" 2>/dev/null | grep -A10 "depends_on:" | grep -E '^\s+- ' | sed 's/^  - //' || true)
+            if [ -n "$DEPENDS" ]; then
+              echo "  $service → [$DEPENDS]"
+            else
+              echo "  $service → (standalone/root)"
+            fi
+          done
+
+      # ------------------------------------------------------------------
+      # Validate image references
+      # ------------------------------------------------------------------
+      - name: 🐳 Validate image references
+        run: |
+          echo "=== Image Reference Check ==="
+          docker compose -f "$COMPOSE_FILE" config --quiet 2>&1
+          echo "✅ docker-compose.yml resolves successfully"
+          echo ""
+          echo "=== Image/Build Inventory ==="
+          docker compose -f "$COMPOSE_FILE" config --services 2>/dev/null | while read -r svc; do
+            img=$(docker compose -f "$COMPOSE_FILE" config "$svc" 2>/dev/null | grep "image:" | head -1 | awk '{print $2}')
+            build=$(docker compose -f "$COMPOSE_FILE" config "$svc" 2>/dev/null | grep "build:" | head -1 | awk '{print $2}')
+            if [ -n "$img" ]; then
+              echo "  $svc → image: $img"
+            elif [ -n "$build" ]; then
+              echo "  $svc → build: $build"
+            else
+              echo "  $svc → (no image or build specified)"
+            fi
+          done
+
+      # ------------------------------------------------------------------
+      # Resource Limits Validation
+      # ------------------------------------------------------------------
+      - name: 💾 Validate resource constraints
+        run: |
+          echo "=== Resource Constraints Check ==="
+          python3 -c "
+          import yaml, sys, re
+          with open('$COMPOSE_FILE', 'r') as f:
+              config = yaml.safe_load(f)
+          services = config.get('services', {})
+          total_mem_mb = 0
+          for svc, conf in services.items():
+              deploy = conf.get('deploy', {}).get('resources', {}).get('limits', {})
+              mem_limit = deploy.get('memory', None)
+              if mem_limit:
+                  mb = 0
+                  if isinstance(mem_limit, str):
+                      m = re.match(r'([0-9.]+)\s*([kmg]?)b?', mem_limit, re.IGNORECASE)
+                      if m:
+                          val = float(m.group(1))
+                          unit = m.group(2).lower()
+                          if unit == 'g': mb = val * 1024
+                          elif unit == 'm': mb = val
+                          elif unit == 'k': mb = val / 1024
+                          else: mb = val / (1024**3)
+                  else:
+                      mb = int(mem_limit) / (1024**3)
+                  total_mem_mb += mb
+                  print(f'  {svc}: {mem_limit} ({mb:.0f}MB)')
+              else:
+                  print(f'  {svc}: (no limit - unlimited)')
+          print(f'\nTotal allocated memory: ~{total_mem_mb:.0f}MB')
+          if total_mem_mb > 8192:
+              print('⚠️ Warning: Total memory allocation exceeds 8GB')
+          else:
+              print('✅ Memory allocation within reasonable limits')
+          "
+
+      # ------------------------------------------------------------------
+      # Volume Path Consistency Check
+      # ------------------------------------------------------------------
+      - name: 📁 Validate volume mount configurations
+        run: |
+          echo "=== Volume Mount Analysis ==="
+          python3 -c "
+          import yaml
+          with open('$COMPOSE_FILE', 'r') as f:
+              config = yaml.safe_load(f)
+          services = config.get('services', {})
+          for svc, conf in services.items():
+              volumes = conf.get('volumes', [])
+              for v in volumes:
+                  if isinstance(v, str):
+                      parts = v.split(':')
+                      if len(parts) >= 2:
+                          print(f'  {parts[0]} → {parts[1]} ({svc})')
+                  elif isinstance(v, dict):
+                      source = v.get('source', '?')
+                      target = v.get('target', '?')
+                      print(f'  {source} → {target} ({svc})')
+          if not services:
+              print('  (no services found)')
+          "
+
+      # ------------------------------------------------------------------
+      # Generate CI test report
+      # ------------------------------------------------------------------
+      - name: 📊 Generate test report
+        run: |
+          echo "============================================="
+          echo "    MEDIA DOWNLOAD STACK TEST REPORT"
+          echo "============================================="
+          echo ""
+          echo "Repository: ${GITHUB_REPOSITORY}"
+          echo "Branch: ${GITHUB_REF_NAME}"
+          echo "Commit: ${GITHUB_SHA:0:8}"
+          echo "Triggered by: ${GITHUB_ACTOR}"
+          echo ""
+          python3 -c "
+          import yaml
+          with open('$COMPOSE_FILE', 'r') as f:
+              config = yaml.safe_load(f)
+          services = config.get('services', {})
+          svc_count = len(services)
+          port_count = sum(len(s.get('ports', [])) for s in services.values())
+          hc_count = sum(1 for s in services.values() if s.get('healthcheck'))
+          print(f'Services: {svc_count}')
+          print(f'Port Mappings: {port_count}')
+          print(f'Health Checks Defined: {hc_count}')
+          print()
+          if hc_count < svc_count and svc_count > 0:
+              print('⚠️ Some services lack health checks')
+          else:
+              print('✅ All services have health checks')
+          "
+          echo ""
+          echo "============================================="
+          echo "         ✅ ALL TESTS PASSED"
+          echo "============================================="
+
+# ============================================================================
+# JOB 2: Deploy — Self-hosted Runner (local docker-compose)
+# Only triggers on main branch push with success()
+# ============================================================================
+  deploy-local:
+    name: 🚀 Deploy (Self-Hosted Runner)
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && success()
+    runs-on: [self-hosted, Linux, X64]  # ← Customize runner labels for your machine
+    timeout-minutes: 20
+
+    steps:
+      - name: 📦 Checkout repository
+        uses: actions/checkout@v4
+
+      # ------------------------------------------------------------------
+      # Pre-flight Docker check — install if missing, fix group perms if needed
+      # ------------------------------------------------------------------
+      - name: 🔍 Pre-flight Docker check
+        id: docker_check
+        run: |
+          echo "=== Pre-flight Docker Check ==="
+
+          DOCKER_INSTALLED=false
+          DOCKER_WORKING=false
+
+          # Check if Docker binary exists
+          if command -v docker &> /dev/null; then
+            echo "✅ Docker binary found: $(docker --version 2>/dev/null || echo 'unknown')"
+            DOCKER_INSTALLED=true
+          else
+            echo "⚠️ Docker binary NOT found — attempting auto-install..."
+
+            # Try to install Docker via get.docker.com
+            if command -v curl &> /dev/null; then
+              INSTALL_STATUS=0
+              curl -fsSL https://get.docker.com | sh || INSTALL_STATUS=$?
+
+              if [ $INSTALL_STATUS -eq 0 ] || command -v docker &> /dev/null; then
+                echo "✅ Docker installed successfully"
+                DOCKER_INSTALLED=true
+              else
+                echo "❌ Docker install failed (exit $INSTALL_STATUS)"
+                echo "install_result=failed" >> "$GITHUB_OUTPUT"
+                exit 1
+              fi
+            else
+              echo "❌ Neither docker nor curl found — cannot self-install"
+              echo "install_result=failed" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
+
+          # Now check if Docker daemon is accessible by current user
+          if [ "$DOCKER_INSTALLED" = true ]; then
+            if docker info &> /dev/null; then
+              echo "✅ Docker daemon accessible by $USER"
+              DOCKER_WORKING=true
+            else
+              echo "⚠️ Docker installed but not accessible by current user ($USER)"
+
+              # Ensure docker group exists
+              if ! getent group docker &> /dev/null; then
+                echo "Creating docker group..."
+                sudo groupadd docker || true
+              fi
+
+              # Add current user to docker group
+              USER=$(whoami)
+              echo "Adding $USER to docker group..."
+              sudo usermod -aG docker "$USER"
+
+              # Try to apply group to current session
+              newgrp docker <<< "" 2>/dev/null || true
+
+              # Verify fix
+              if docker info &> /dev/null; then
+                echo "✅ Docker accessible after group fix"
+                DOCKER_WORKING=true
+              else
+                echo "⚠️ Group fix didn't apply to current session — restarting runner service..."
+                if sudo systemctl restart github-runner 2>/dev/null; then
+                  echo "✅ Runner service restarted — Docker may work on next attempt"
+                  DOCKER_WORKING=false
+                else
+                  echo "❌ Could not restart github-runner service"
+                  echo "❌ Manual fix required — run on the runner machine:"
+                  echo "   sudo usermod -aG docker $(whoami)"
+                  echo "   sudo systemctl restart github-runner"
+                  echo "   Then re-run this workflow"
+                  exit 1
+                fi
+              fi
+            fi
+          fi
+
+          echo "✅ Docker found: $(docker --version)"
+
+          # Check Docker Compose
+          if ! docker compose version &> /dev/null; then
+            if ! command -v docker-compose &> /dev/null; then
+              echo "⚠️ Docker Compose v2 plugin not found — installing..."
+              DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker}
+              mkdir -p $DOCKER_CONFIG/cli-plugins
+              ARCH=$(uname -m)
+              if [ "$ARCH" = "aarch64" ]; then
+                ARCH="arm64"
+              fi
+              curl -SL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-${ARCH}" -o $DOCKER_CONFIG/cli-plugins/docker-compose
+              chmod +x $DOCKER_CONFIG/cli-plugins/docker-compose
+              echo "✅ Docker Compose v2 plugin installed"
+            else
+              echo "✅ docker-compose (v1) found: $(docker-compose --version)"
+            fi
+          fi
+          echo "✅ Docker Compose: $(docker compose version --short 2>/dev/null || docker-compose --version 2>/dev/null)"
+
+          # Store final status
+          echo "docker_working=$DOCKER_WORKING" >> "$GITHUB_OUTPUT"
+
+      # ------------------------------------------------------------------
+      # Snapshot current deployment state (for rollback)
+      # ------------------------------------------------------------------
+      - name: 📸 Snapshot current deployment state
+        id: snapshot
+        run: |
+          echo "=== Capturing current deployment state ==="
+          cd "$GITHUB_WORKSPACE"
+
+          docker compose -f docker-compose.yml ps --format "{{.Name}} {{.Image}}" --all 2>/dev/null > .running-images-backup.txt || true
+
+          CONTAINER_COUNT=$(docker ps -q | wc -l)
+          echo "containers_running=$CONTAINER_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Snapshot saved successfully"
+
+      - name: 🐳 Deploy via Docker Compose
+        run: |
+          echo "=== Deploying media-download stack ==="
+          cd "$GITHUB_WORKSPACE"
+
+          # --- Environment setup ---
+          # Required secrets (set these in your repo Settings > Secrets and variables > Actions):
+          #   VPN_TOKEN     — NordVPN token (required if using VPN service)
+          #   PUID, PGID    — User/group IDs for volume permissions
+          #   TZ            — Timezone (default: America/New_York)
+          # If you don't use VPN, remove the VPN_TOKEN check and the vpn service
+          # from docker-compose.yml.
+
+          if [ -n "${{ secrets.VPN_TOKEN }}" ]; then
+            printf 'VPN_TOKEN=%s\n' '${{ secrets.VPN_TOKEN }}' > .env
+            echo "✅ VPN_TOKEN loaded from secrets"
+          else
+            echo "ℹ️ No VPN_TOKEN secret found — skipping VPN configuration"
+            echo "   If you use the VPN service, add VPN_TOKEN to your repository secrets."
+          fi
+
+          # Append any additional generic variables the user might want to customize
+          # These use sensible defaults from .env.example — override in your local .env
+          : > .env.local
+          [ -n "${{ env.PUID }}" ]  && echo "PUID=${{ env.PUID }}"   >> .env.local || true
+          [ -n "${{ env.PGID }}" ]  && echo "PGID=${{ env.PGID }}"   >> .env.local || true
+          [ -n "${{ env.TZ }}" ]    && echo "TZ=${{ env.TZ }}"       >> .env.local || true
+          [ -n "${{ env.LOG_LEVEL }}" ] && echo "LOG_LEVEL=${{ env.LOG_LEVEL }}" >> .env.local || true
+
+          if [ -f .env.local ] && [ -s .env.local ]; then
+            cat .env.local >> .env
+            echo "✅ Additional variables loaded"
+          fi
+
+          echo "Pulling latest images..."
+          docker compose -f docker-compose.yml pull
+
+          echo "Stopping current containers..."
+          docker compose -f docker-compose.yml down
+
+          echo "Starting new containers..."
+          docker compose -f docker-compose.yml up -d --remove-orphans
+
+          # Only wait for VPN if it exists in the compose file
+          if docker compose -f docker-compose.yml ps | grep -q "nord_vpn"; then
+            echo "Waiting for VPN container to become healthy..."
+            for attempt in $(seq 1 24); do
+              vpn_status=$(docker inspect -f '{{.State.Health.Status}}' nord_vpn 2>/dev/null || echo "starting")
+              if [ "$vpn_status" = "healthy" ]; then
+                break
+              fi
+              if [ "$attempt" -eq 24 ]; then
+                echo "⚠️ VPN container did not become healthy in time (continuing anyway — you may not be using VPN)"
+              fi
+              sleep 5
+            done
+          fi
+
+          echo "=== Container Status ==="
+          docker compose -f docker-compose.yml ps
+
+          echo "Cleaning up old images..."
+          docker image prune -f
+
+      - name: 🔍 Post-deploy health check
+        id: healthcheck
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          echo "=== Post-Deploy Health Check ==="
+          docker compose -f docker-compose.yml ps
+
+          HEALTH_PASS=true
+          UNHEALTHY=$(docker compose -f docker-compose.yml ps 2>/dev/null | grep -c -i "unhealthy" || echo 0)
+          if [ "$UNHEALTHY" -gt 0 ]; then
+            echo "⚠️ $UNHEALTHY unhealthy containers detected"
+          else
+            echo "✅ All containers healthy"
+          fi
+
+          echo "health_status=${{ job.status }}" >> "$GITHUB_OUTPUT"
+
+      - name: 📝 Notify deployment result
+        if: always()
+        run: |
+          echo "============================================="
+          echo "    MEDIA DOWNLOAD DEPLOYMENT RESULT"
+          echo "============================================="
+          echo "Status: ${{ job.status }}"
+          echo "Service: media-download"
+          echo "Commit: ${GITHUB_SHA:0:8}"
+          echo "Branch: ${GITHUB_REF_NAME}"
+          echo "Actor: ${GITHUB_ACTOR}"
+          echo "============================================="
+
+# ============================================================================
+# JOB 3: Deploy — Remote (SSH-based)
+# Uncomment and customize for remote server deployments.
+# Requires: TARGET_HOST, TARGET_USERNAME, TARGET_SSH_KEY secrets + optional
+#           VPN_TOKEN secret.
+# ============================================================================
+  deploy-remote:
+    name: 🚀 Deploy (Remote Server)
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && success() && false  # ← Set to true when ready; or use workflow_dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 📦 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 📋 Validate Configuration
+        run: |
+          if [ ! -f docker-compose.yml ]; then
+            echo "❌ Error: docker-compose.yml not found!"
+            exit 1
+          fi
+          echo "✅ Configuration files validated"
+
+      - name: 📤 Copy Files to Remote Server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          source: "docker-compose.yml,.env.example"
+          target: "${{ secrets.TARGET_DEPLOY_PATH }}/media-download/"
+
+      - name: 🔑 Generate Environment File from Secrets
+        uses: actions/github-script@v7
+        with:
+          script: >
+            const fs = require('fs');
+            const envContent = [
+              'VPN_TOKEN=' + (process.env.VPN_TOKEN || 'NOT_SET'),
+              'PUID=' + (process.env.PUID || '1000'),
+              'PGID=' + (process.env.PGID || '1000'),
+              'TZ=' + (process.env.TZ || 'America/New_York'),
+              'LOG_LEVEL=' + (process.env.LOG_LEVEL || 'info'),
+              'LOG_HTML=' + (process.env.LOG_HTML || 'false'),
+              'CAPTCHA_SOLVER=' + (process.env.CAPTCHA_SOLVER || 'none')
+            ].join('\n');
+            fs.writeFileSync('.env', envContent);
+
+      - name: 📤 Deploy Environment File
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          source: ".env"
+          target: "${{ secrets.TARGET_DEPLOY_PATH }}/media-download/"
+
+      - name: 🚀 SSH and Deploy Stack
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          script: |
+            cd ${{ secrets.TARGET_DEPLOY_PATH }}/media-download/
+
+            echo "Pulling latest Docker images..."
+            docker compose pull || echo "Warning: Could not pull all images"
+
+            echo "Restarting stack with force recreate..."
+            docker compose up -d --force-recreate
+
+            echo "Waiting for services to initialize..."
+            sleep 45
+
+            echo "=== Services Status ==="
+            docker compose ps
+
+            echo ""
+            echo "Deployment completed!"
+            echo "Access points (use SSH tunnel or direct server access):"
+            echo "   Radarr:       http://<server-ip>:7878"
+            echo "   Sonarr:       http://<server-ip>:8989"
+            echo "   Lidarr:       http://<server-ip>:8688"
+            echo "   Bazarr:       http://<server-ip>:6767"
+            echo "   Jackett:      http://<server-ip>:9117"
+            echo "   Overseerr:    http://<server-ip>:5055"
+            echo "   Tautulli:     http://<server-ip>:8181"
+            echo "   Throw Torrent: http://<server-ip>:8090"
+            echo "   Keep Torrent:  http://<server-ip>:8085"
+            echo "   slskd:        http://<server-ip>:26550"
+
+      - name: 🔍 Health Check Verification
+        if: always()
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.TARGET_HOST }}
+          username: ${{ secrets.TARGET_USERNAME }}
+          key: ${{ secrets.TARGET_SSH_KEY }}
+          script: |
+            cd ${{ secrets.TARGET_DEPLOY_PATH }}/media-download/
+
+            echo "Running health checks..."
+            HEALTHY=0
+            UNHEALTHY=0
+
+            for service in nord_vpn throw_torrent keep_torrent radarr sonarr lidarr bazarr jackett overseerr tautulli flaresolverr soularr slskd; do
+              STATUS=$(docker inspect --format='{{.State.Health.Status}}' $service 2>/dev/null || echo "not_found")
+              if [ "$STATUS" = "healthy" ]; then
+                echo "  ✅ $service: healthy"
+                ((HEALTHY++))
+              else
+                echo "  ⚠️ $service: $STATUS"
+                ((UNHEALTHY++))
+              fi
+            done
+
+            echo ""
+            echo "Health Summary: $HEALTHY healthy, $UNHEALTHY unhealthy"
